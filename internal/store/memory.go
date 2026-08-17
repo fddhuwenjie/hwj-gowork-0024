@@ -40,10 +40,6 @@ func cloneObservation(observation *domain.Observation) *domain.Observation {
 	return &copy
 }
 
-func hasRemainingContainerCapacity(container *domain.Container, warehouse *domain.Warehouse) bool {
-	return container.CurrentCount+warehouse.UsedSlots < container.Capacity
-}
-
 type MemoryStore struct {
 	mu sync.RWMutex
 
@@ -198,12 +194,6 @@ func (s *MemoryStore) AssignContainer(artifactID, containerID string) error {
 	}
 	if c.CurrentCount >= c.Capacity {
 		return domain.ErrCapacityExceeded
-	}
-	if c.CurrentCount > 0 {
-		warehouse := s.warehouses[c.WarehouseID]
-		if !hasRemainingContainerCapacity(c, warehouse) {
-			return domain.ErrCapacityExceeded
-		}
 	}
 	if !domain.IsMaterialCompatible(a.Material, c.Material) {
 		return domain.ErrMaterialIncompatible
