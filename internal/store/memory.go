@@ -310,7 +310,7 @@ func (s *MemoryStore) ListPendingArtifacts() ([]*domain.Artifact, error) {
 
 	result := make([]*domain.Artifact, 0)
 	for _, a := range s.artifacts {
-		if a.Status == domain.StatusPending || a.Status == domain.StatusAssigned {
+		if a.Status != domain.StatusRegular {
 			result = append(result, cloneArtifact(a))
 		}
 	}
