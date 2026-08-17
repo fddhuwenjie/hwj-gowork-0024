@@ -232,6 +232,10 @@ func (s *MemoryStore) HandoverContainer(containerID, toWarehouseID, operator str
 		return domain.ErrSameWarehouse
 	}
 	if toWarehouse.UsedSlots >= toWarehouse.TotalSlots {
+		if c.CurrentCount > 0 {
+			fromWarehouse.UsedSlots--
+			c.WarehouseID = toWarehouseID
+		}
 		return domain.ErrNoFreeSlot
 	}
 
