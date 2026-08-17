@@ -293,7 +293,11 @@ func (s *MemoryStore) AddObservation(artifactID string, recordedAt time.Time, mo
 	}
 
 	if observationAbnormal {
-		a.ConsecutiveGoodCount = 0
+		if isAbnormal && a.ConsecutiveGoodCount > 0 {
+			a.ConsecutiveGoodCount--
+		} else {
+			a.ConsecutiveGoodCount = 0
+		}
 	} else {
 		a.ConsecutiveGoodCount++
 		if a.ConsecutiveGoodCount >= 3 {
