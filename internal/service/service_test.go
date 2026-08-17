@@ -301,6 +301,59 @@ func TestPendingListSorting(t *testing.T) {
 	}
 }
 
+func TestStabilizingArtifactRemainsPending(t *testing.T) {
+	svc, _ := setupService(t)
+
+	wh, _ := svc.CreateWarehouse("观察库房", 2)
+	cont, _ := svc.CreateContainer(domain.ContainerMaterialPlastic, 2, wh.ID)
+	batch, _ := svc.CreateBatch(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), "遗址", "批次")
+
+	// artA 始终待处理；artB 仅分配容器；artC 分配容器后做了第一次达标观察
+	artA, _ := svc.IngestArtifact("待处理器物", domain.MaterialCeramic, batch.ID, domain.RiskHigh)
+	artB, _ := svc.IngestArtifact("已分配器物", domain.MaterialCeramic, batch.ID, domain.RiskHigh)
+	artC, _ := svc.IngestArtifact("稳定化器物", domain.MaterialCeramic, batch.ID, domain.RiskHigh)
+	if err := svc.AssignContainer(artB.ID, cont.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AssignContainer(artC.ID, cont.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一次达标观察：assigned 转为 stabilizing，但尚未连续三次达标
+	base := time.Date(2024, 2, 1, 8, 0, 0, 0, time.UTC)
+	if _, err := svc.AddObservation(artC.ID, base, 18, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	artC, _ = svc.GetArtifact(artC.ID)
+	if artC.Status != domain.StatusStabilizing {
+		t.Fatalf("期望 stabilizing，实际 %s", artC.Status)
+	}
+
+	// 稳定化阶段尚未进入常规保管，必须仍出现在待处理清单里
+	list, err := svc.ListPendingArtifacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("期望3个待处理器物（含稳定化中），实际 %d", len(list))
+	}
+	seen := make(map[string]bool, len(list))
+	for _, a := range list {
+		seen[a.ID] = true
+	}
+	if !seen[artA.ID] || !seen[artB.ID] || !seen[artC.ID] {
+		t.Fatalf("待处理清单应包含 pending/assigned/stabilizing 三种状态，实际 %v", seen)
+	}
+
+	// 同风险、同出水时间下应保持编号升序的稳定排序
+	expectedIDs := []string{artA.ID, artB.ID, artC.ID}
+	for i, a := range list {
+		if a.ID != expectedIDs[i] {
+			t.Fatalf("稳定排序应保持编号升序，第 %d 位期望 %s，实际 %s", i+1, expectedIDs[i], a.ID)
+		}
+	}
+}
+
 func TestMoistureThresholdParticipatesInStabilization(t *testing.T) {
 	svc, _ := setupService(t)
 	wh, _ := svc.CreateWarehouse("观察库房", 1)

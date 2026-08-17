@@ -310,7 +310,8 @@ func (s *MemoryStore) ListPendingArtifacts() ([]*domain.Artifact, error) {
 
 	result := make([]*domain.Artifact, 0)
 	for _, a := range s.artifacts {
-		if a.Status == domain.StatusPending || a.Status == domain.StatusAssigned {
+		// 待处理清单包含尚未进入常规保管的所有器物：待处理、已分配容器、稳定化观察中
+		if a.Status == domain.StatusPending || a.Status == domain.StatusAssigned || a.Status == domain.StatusStabilizing {
 			result = append(result, cloneArtifact(a))
 		}
 	}
