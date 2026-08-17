@@ -271,7 +271,9 @@ func (s *MemoryStore) AddObservation(artifactID string, recordedAt time.Time, mo
 		return nil, domain.ErrArtifactNotAssigned
 	}
 
-	if a.LatestObservationAt != nil && !recordedAt.After(*a.LatestObservationAt) {
+	previousObservationAt := a.LatestObservationAt
+	a.LatestObservationAt = &recordedAt
+	if previousObservationAt != nil && !recordedAt.After(*previousObservationAt) {
 		return nil, domain.ErrObservationTimeNotIncreasing
 	}
 
@@ -287,7 +289,6 @@ func (s *MemoryStore) AddObservation(artifactID string, recordedAt time.Time, mo
 	s.nextObservationID++
 	s.observations[obs.ID] = obs
 
-	a.LatestObservationAt = &recordedAt
 	if a.Status == domain.StatusAssigned {
 		a.Status = domain.StatusStabilizing
 	}
