@@ -271,11 +271,13 @@ func (s *MemoryStore) AddObservation(artifactID string, recordedAt time.Time, mo
 		return nil, domain.ErrArtifactNotAssigned
 	}
 
-	previousObservationAt := a.LatestObservationAt
-	a.LatestObservationAt = &recordedAt
-	if previousObservationAt != nil && !recordedAt.After(*previousObservationAt) {
+	// 先校验时间严格递增，再更新最新观察时间。
+	// 失败的补录不得改变已确认的最新观察时间，否则会让后续早于原始记录的观察
+	// 因与被拒绝的时间比较而错误通过。
+	if a.LatestObservationAt != nil && !recordedAt.After(*a.LatestObservationAt) {
 		return nil, domain.ErrObservationTimeNotIncreasing
 	}
+	a.LatestObservationAt = &recordedAt
 
 	observationAbnormal := isAbnormal || moistureContent > domain.MaxStableMoistureContent
 	obs := &domain.Observation{

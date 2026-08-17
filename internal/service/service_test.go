@@ -236,6 +236,10 @@ func TestObservationRules(t *testing.T) {
 	if art.ConsecutiveGoodCount != 1 {
 		t.Fatalf("连续达标不应变化，实际 %d", art.ConsecutiveGoodCount)
 	}
+	// 失败的补录不得改变已确认的最新观察时间
+	if art.LatestObservationAt == nil || !art.LatestObservationAt.Equal(base) {
+		t.Fatalf("失败补录不应改变最新观察时间，期望 %v，实际 %v", base, art.LatestObservationAt)
+	}
 
 	// 异常观察重置计数
 	_, err = svc.AddObservation(art.ID, base.Add(24*time.Hour), 22, true, "异常")
@@ -255,6 +259,81 @@ func TestObservationRules(t *testing.T) {
 	art, _ = svc.GetArtifact(art.ID)
 	if art.ConsecutiveGoodCount != 1 {
 		t.Fatalf("正常后计数应为1，实际 %d", art.ConsecutiveGoodCount)
+	}
+}
+
+// TestFailedBackfillDoesNotPolluteObservations 复现并锁定回归：
+// 先记一条较新的稳定化观察，之后补录更早的记录会因时间逆序被拒，
+// 该失败补录不得改变已确认的最新观察时间，也不得让后续早于原始记录的观察通过。
+// 连续多次失败补录同样不得累积污染。
+func TestFailedBackfillDoesNotPolluteObservations(t *testing.T) {
+	svc, _ := setupService(t)
+
+	wh, _ := svc.CreateWarehouse("库房", 2)
+	cont, _ := svc.CreateContainer(domain.ContainerMaterialPlastic, 2, wh.ID)
+	batch, _ := svc.CreateBatch(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), "遗址", "批次")
+	art, _ := svc.IngestArtifact("陶片", domain.MaterialCeramic, batch.ID, domain.RiskHigh)
+	_ = svc.AssignContainer(art.ID, cont.ID)
+
+	// 原始记录：较新的稳定化观察，达标
+	base := time.Date(2024, 2, 1, 8, 0, 0, 0, time.UTC)
+	if _, err := svc.AddObservation(art.ID, base, 18, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	art, _ = svc.GetArtifact(art.ID)
+	if art.ConsecutiveGoodCount != 1 {
+		t.Fatalf("初始连续达标应为1，实际 %d", art.ConsecutiveGoodCount)
+	}
+
+	// 第一条失败补录：早于 base，应被拒
+	if _, err := svc.AddObservation(art.ID, base.Add(-1*time.Hour), 18, false, ""); !errors.Is(err, domain.ErrObservationTimeNotIncreasing) {
+		t.Fatalf("期望时间逆序错误，实际 %v", err)
+	}
+	art, _ = svc.GetArtifact(art.ID)
+	if art.LatestObservationAt == nil || !art.LatestObservationAt.Equal(base) {
+		t.Fatalf("失败补录不得改变最新观察时间，期望 %v，实际 %v", base, art.LatestObservationAt)
+	}
+	if art.ConsecutiveGoodCount != 1 {
+		t.Fatalf("失败补录不得改变连续达标次数，期望1，实际 %d", art.ConsecutiveGoodCount)
+	}
+
+	// 第二条失败补录：仍早于原始记录，但晚于上一条被拒时间，必须同样被拒
+	// （这正是原 bug 的暴露点：若最新观察时间被上一条失败补录污染为更早值，这里会错误通过）
+	if _, err := svc.AddObservation(art.ID, base.Add(-30*time.Minute), 18, false, ""); !errors.Is(err, domain.ErrObservationTimeNotIncreasing) {
+		t.Fatalf("早于原始记录的观察应被拒，实际 err=%v", err)
+	}
+	art, _ = svc.GetArtifact(art.ID)
+	if art.LatestObservationAt == nil || !art.LatestObservationAt.Equal(base) {
+		t.Fatalf("连续失败补录不得污染最新观察时间，期望 %v，实际 %v", base, art.LatestObservationAt)
+	}
+	if art.ConsecutiveGoodCount != 1 {
+		t.Fatalf("连续失败补录不得污染连续达标次数，期望1，实际 %d", art.ConsecutiveGoodCount)
+	}
+
+	// 连续多次失败补录（时间逐步更早，且彼此逆序）也不得累积污染
+	for i, d := range []time.Duration{-2 * time.Hour, -3 * time.Hour, -4 * time.Hour} {
+		if _, err := svc.AddObservation(art.ID, base.Add(d), 18, false, ""); !errors.Is(err, domain.ErrObservationTimeNotIncreasing) {
+			t.Fatalf("第 %d 条失败补录应被拒，实际 err=%v", i+3, err)
+		}
+	}
+	art, _ = svc.GetArtifact(art.ID)
+	if art.LatestObservationAt == nil || !art.LatestObservationAt.Equal(base) {
+		t.Fatalf("多次失败补录后最新观察时间应仍为原始记录，期望 %v，实际 %v", base, art.LatestObservationAt)
+	}
+	if art.ConsecutiveGoodCount != 1 {
+		t.Fatalf("多次失败补录后连续达标次数应仍为1，实际 %d", art.ConsecutiveGoodCount)
+	}
+
+	// 失败补录后，合法的更晚观察仍应正常追加并累加计数
+	if _, err := svc.AddObservation(art.ID, base.Add(24*time.Hour), 18, false, ""); err != nil {
+		t.Fatalf("失败补录后合法观察不应失败: %v", err)
+	}
+	art, _ = svc.GetArtifact(art.ID)
+	if art.ConsecutiveGoodCount != 2 {
+		t.Fatalf("合法观察后连续达标应为2，实际 %d", art.ConsecutiveGoodCount)
+	}
+	if art.LatestObservationAt == nil || !art.LatestObservationAt.Equal(base.Add(24*time.Hour)) {
+		t.Fatalf("合法观察后最新观察时间应更新，期望 %v，实际 %v", base.Add(24*time.Hour), art.LatestObservationAt)
 	}
 }
 
