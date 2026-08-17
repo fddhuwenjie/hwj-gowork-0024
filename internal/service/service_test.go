@@ -162,6 +162,74 @@ func TestHandoverFailureStateUnchanged(t *testing.T) {
 	}
 }
 
+// TestAssignContainerFillsLastSlot 复现并守住以下场景：
+// 容量为 2 的塑料容器，两件兼容器物都应能成功分配，最后一个空位必须可用。
+// 修复前，第二件器物因错误地把库房已用库位并入容器容量校验而被误判为容量不足。
+func TestAssignContainerFillsLastSlot(t *testing.T) {
+	svc, _ := setupService(t)
+
+	wh, err := svc.CreateWarehouse("一号库房", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 容量为 2 的塑料容器：创建后库房占用 1 个库位。
+	cont, err := svc.CreateContainer(domain.ContainerMaterialPlastic, 2, wh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := svc.CreateBatch(time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC), "南海沉船遗址", "宋代商船")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	art1, err := svc.IngestArtifact("青花瓷盘", domain.MaterialCeramic, batch.ID, domain.RiskHigh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	art2, err := svc.IngestArtifact("木桨", domain.MaterialOrganic, batch.ID, domain.RiskMedium)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一件兼容器物分配成功。
+	if err := svc.AssignContainer(art1.ID, cont.ID); err != nil {
+		t.Fatalf("第一件器物分配应成功，实际失败: %v", err)
+	}
+
+	// 第二件同样兼容的器物应能占用最后一个空位。
+	if err := svc.AssignContainer(art2.ID, cont.ID); err != nil {
+		t.Fatalf("最后一个空位应可正常使用，实际失败: %v", err)
+	}
+
+	// 成功后器物状态与容器计数应一起更新。
+	a1, _ := svc.GetArtifact(art1.ID)
+	a2, _ := svc.GetArtifact(art2.ID)
+	if a1.Status != domain.StatusAssigned || a1.ContainerID != cont.ID {
+		t.Fatalf("第一件器物状态应为 assigned 并绑定容器，实际 %s/%s", a1.Status, a1.ContainerID)
+	}
+	if a2.Status != domain.StatusAssigned || a2.ContainerID != cont.ID {
+		t.Fatalf("第二件器物状态应为 assigned 并绑定容器，实际 %s/%s", a2.Status, a2.ContainerID)
+	}
+	contAfter, _ := svc.GetContainer(cont.ID)
+	if contAfter.CurrentCount != 2 {
+		t.Fatalf("容器计数应为 2，实际 %d", contAfter.CurrentCount)
+	}
+
+	// 第三件器物此时才应真正因容量不足失败，且状态不变。
+	art3, _ := svc.IngestArtifact("玻璃瓶", domain.MaterialGlass, batch.ID, domain.RiskLow)
+	if err := svc.AssignContainer(art3.ID, cont.ID); !errors.Is(err, domain.ErrCapacityExceeded) {
+		t.Fatalf("满容器应返回容量不足，实际 %v", err)
+	}
+	a3, _ := svc.GetArtifact(art3.ID)
+	if a3.Status != domain.StatusPending {
+		t.Fatalf("失败后器物应保持 pending，实际 %s", a3.Status)
+	}
+	contFinal, _ := svc.GetContainer(cont.ID)
+	if contFinal.CurrentCount != 2 {
+		t.Fatalf("失败后容器计数不应变化，实际 %d", contFinal.CurrentCount)
+	}
+}
+
 func TestCompositeConstraint(t *testing.T) {
 	svc, _ := setupService(t)
 

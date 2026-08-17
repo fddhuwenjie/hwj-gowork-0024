@@ -40,10 +40,6 @@ func cloneObservation(observation *domain.Observation) *domain.Observation {
 	return &copy
 }
 
-func hasRemainingContainerCapacity(container *domain.Container, warehouse *domain.Warehouse) bool {
-	return container.CurrentCount+warehouse.UsedSlots < container.Capacity
-}
-
 type MemoryStore struct {
 	mu sync.RWMutex
 
@@ -196,14 +192,12 @@ func (s *MemoryStore) AssignContainer(artifactID, containerID string) error {
 	if !ok {
 		return fmt.Errorf("%w: 容器 %s", domain.ErrNotFound, containerID)
 	}
+	// 容量校验：容器剩余容量必须大于 0。
+	// 注意：容器剩余容量仅取决于容器自身的 Capacity 与 CurrentCount，
+	// 与库房已占用库位（warehouse.UsedSlots，统计库房内容器数量）无关，
+	// 二者不可混用，否则容量未满的容器会误判为容量不足。
 	if c.CurrentCount >= c.Capacity {
 		return domain.ErrCapacityExceeded
-	}
-	if c.CurrentCount > 0 {
-		warehouse := s.warehouses[c.WarehouseID]
-		if !hasRemainingContainerCapacity(c, warehouse) {
-			return domain.ErrCapacityExceeded
-		}
 	}
 	if !domain.IsMaterialCompatible(a.Material, c.Material) {
 		return domain.ErrMaterialIncompatible
